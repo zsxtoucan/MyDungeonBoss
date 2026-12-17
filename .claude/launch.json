@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web-build",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["-y", "http-server", "build/web-mobile", "-p", "8088", "-c-1", "-s"],
+      "port": 8088
+    }
+  ]
+}
