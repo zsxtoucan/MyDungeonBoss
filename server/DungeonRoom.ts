@@ -36,7 +36,7 @@ const reconnectGrace = 8000;
 /** How long the computer seats "think" after the table has finished showing the last step. */
 const think = { turn: 1100, challenge: 700, attitude: 900 };
 /** How long a person has before a stand-in answers for them. */
-const limit = { turn: 90_000, challenge: 8_000, attitude: 30_000, next: 30_000 };
+const limit = { turn: 90_000, challenge: 8_000, attitude: 30_000, next: 120_000 }; // next: results are flipped by hand now
 /** Roughly how long each kind of step takes to show on screen (ms). */
 const showTime: Partial<Record<DungeonEvent['e'], number>> = {
     monster: 2000, play: 1500, challenge: 4500, nochallenge: 450, clear: 300, close: 1400, attitudes: 1700, redeal: 900,

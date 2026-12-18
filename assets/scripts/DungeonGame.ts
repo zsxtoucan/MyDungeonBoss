@@ -37,11 +37,19 @@ const EXPR_BADGE: Record<string, string> = {
     surprised: '❗', sweat: '💧', embarrassed: '💦', cry: '😭', sad: '💧', calm: '',
 };
 
-const ZONE_STYLE: Record<CardType, { name: string; fill: string; stroke: string }> = {
-    sword: { name: '文具寶劍區', fill: '#8c2f25', stroke: '#f0a184' },
-    computer: { name: '魔法電腦區', fill: '#24508a', stroke: '#8fc4f0' },
-    leave: { name: '假單區', fill: '#3f6e32', stroke: '#b5e09a' },
+const ZONE_STYLE: Record<CardType, { name: string; short: string; fill: string; stroke: string; bar: string }> = {
+    sword: { name: '文具寶劍區', short: '寶劍', fill: '#8c2f25', stroke: '#f0a184', bar: '#ef6a50' },
+    computer: { name: '魔法電腦區', short: '電腦', fill: '#24508a', stroke: '#8fc4f0', bar: '#5c9cf0' },
+    leave: { name: '假單區', short: '假單', fill: '#3f6e32', stroke: '#b5e09a', bar: '#7fd062' },
 };
+const ZONE_TYPES: CardType[] = ['sword', 'computer', 'leave'];
+// table zones: three wide trays under the monster
+const ZONE_W = 300, ZONE_H = 160, ZONE_GAP = 316, ZONE_Y = -132;
+// your hand (bottom middle) and the action dock (bottom right)
+const HAND_X = 232, HAND_Y = -404, CARD_W = 160, CARD_H = 224, HAND_MAX_W = 560;
+const DOCK_X = 722, DOCK_W = 436;
+
+function signed(v: number) { return v > 0 ? '+' + v : v < 0 ? '−' + (-v) : '0'; }
 
 function sleep(ms: number): Promise<void> { return new Promise(r => setTimeout(r, ms)); }
 
@@ -49,8 +57,11 @@ interface SeatView {
     pid: number; slot: Slot | 'you'; root: Node; body: Node; charSpr: Sprite; glow: Node;
     bubble: Node; bubbleLbl: Label; bubbleTimer?: any; thinking: Label; expr: Label; bankrupt: Node;
     fan: Node | null; nameLbl: Label | null; chips: Node | null;
+    closerRing: Node; closerTag: Node;
 }
-interface ZoneView { type: CardType; root: Node; count: Label; pile: Node; chip: Label; more: Btn; older: string; }
+interface ZoneView { type: CardType; root: Node; count: Label; total: Label; pile: Node; older: string; }
+/** One seat's part in a settled round, for the per-person score list. */
+interface SettlePerson { name: string; closer: boolean; attitude: 'support' | 'scoff' | null; }
 interface Overlay { root: Node; paper: Node; }
 
 @ccclass('DungeonGame')
@@ -85,7 +96,13 @@ export class DungeonGame extends Component {
     private monsterAura!: Node; private monsterSweat!: Label; private monsterStars!: Label;
     private monsterMid = '';
     private infoName!: Node; private infoRule!: Label; private infoDeck!: Label;
-    private estLabel!: Label; private estFill!: Graphics;
+    private infoPanel!: Node; private closeBanner!: Node;
+    private eqRow!: Node; private eqBar!: Graphics; private eqNote!: Label;
+    private votePanel!: Node;
+    /** While it's your turn to vote: what a click on 力挺/訕笑 does. */
+    private votePick: ((v: 'support' | 'scoff') => void) | null = null;
+    /** Your vote this round (kept here too, since online views hide unrevealed votes). */
+    private myVote: 'support' | 'scoff' | null = null;
     private bannerTitle!: Label; private bannerPill!: Label;
     private hand!: Node; private youLine!: Node;
     private statusLbl!: Label; private countdown!: Node; private countdownFill!: Graphics;
@@ -136,7 +153,7 @@ export class DungeonGame extends Component {
         if (this.ui.countdownResolve) {
             this.ui.countdownLeft -= dt;
             const left = Math.max(0, this.ui.countdownLeft);
-            drawRound(this.countdownFill, 440 * left / 8, 10, 5, hex('#ffd24d'), null, 0, 0, 0.5);
+            drawRound(this.countdownFill, 400 * left / 8, 10, 5, hex('#ffd24d'), null, 0, 0, 0.5);
             const e = this.G && this.G.board[this.G.board.length - 1];
             if (e) this.setStatus(this.G!.players[e.by].name + ' 宣告「' + declareLabel(e.declared) + '」・質疑？' + Math.ceil(left) + ' 秒');
             if (this.ui.countdownLeft <= 0) this.finishCountdown(false);
@@ -250,7 +267,7 @@ export class DungeonGame extends Component {
 
     /* ---------- monster on the table ---------- */
     private buildMonster() {
-        this.monsterRoot = mkNode('Monster', this.tableLayer, 280, 290, 0, -25);
+        this.monsterRoot = mkNode('Monster', this.tableLayer, 280, 290, 0, -42);
         anchor(this.monsterRoot, 0.5, 0);
         const shadow = mkNode('shadow', this.monsterRoot, 220, 40, 0, 0);
         const sg = shadow.addComponent(Graphics);
@@ -333,26 +350,23 @@ export class DungeonGame extends Component {
 
     /* ---------- board zones ---------- */
     private buildZones() {
-        (['sword', 'computer', 'leave'] as CardType[]).forEach((t, i) => {
+        ZONE_TYPES.forEach((t, i) => {
             const st = ZONE_STYLE[t];
-            const x = (i - 1) * 255;
-            const root = panel('zone-' + t, this.tableLayer, 240, 138, x, -128, hex(st.fill, 215), hex(st.stroke), 3, 16);
-            label(root, st.name, 20, '#fff3d9', -108, 50, { bold: true, ax: 0, outline: '#2a1408', outlineW: 2 });
-            const count = label(root, '0 張', 18, '#ffe9bd', 108, 50, { ax: 1, bold: true });
-            const pile = mkNode('pile', root, 220, 64, 0, 6);
-            const chip = label(root, '', 16, '#ffffff', -108, -44, { ax: 0, bold: true });
-            const zv: ZoneView = { type: t, root, count, pile, chip, more: null as any, older: '' };
-            zv.more = new Btn(root, '＋0', 64, 26, 80, -44, { fill: '#fff3d9', stroke: '#8a5a2b', text: '#5a3414', fontSize: 15, radius: 13 },
-                () => { this.sfx('click'); this.toast(st.name + '先前宣告', zv.older, 4200); });
-            zv.more.node.active = false;
-            this.zones[t] = zv;
+            const root = panel('zone-' + t, this.tableLayer, ZONE_W, ZONE_H, (i - 1) * ZONE_GAP, ZONE_Y, hex(st.fill, 228), hex(st.stroke), 3, 16);
+            const name = label(root, st.name, 21, '#fff3d9', -ZONE_W / 2 + 14, 56, { bold: true, ax: 0, outline: '#2a1408', outlineW: 2 });
+            name.updateRenderData(true);
+            const count = label(root, '0 張', 16, '#ffe9bd', -ZONE_W / 2 + 22 + name.node.getComponent(UITransform)!.width, 55, { ax: 0, bold: true });
+            // the zone's declared total, big, so the sum on top can be checked zone by zone
+            const total = label(root, '', 28, '#ffffff', ZONE_W / 2 - 14, 56, { ax: 1, bold: true, outline: '#2a1408', outlineW: 3 });
+            const pile = mkNode('pile', root, ZONE_W - 20, 120, 0, -14);
+            this.zones[t] = { type: t, root, count, total, pile, older: '' };
         });
     }
 
     /* ---------- your seat, hand, you-line ---------- */
     private buildYou() {
         this.youSeat = this.buildSeatView(this.youLayer, 0, 'you', YOU_POS[0], YOU_POS[1], YOU_POS[2]);
-        this.hand = mkNode('Hand', this.youLayer, 700, 200, 150, -445);
+        this.hand = mkNode('Hand', this.youLayer, HAND_MAX_W + 80, CARD_H, HAND_X, HAND_Y);
         opacity(this.hand);
         this.youLine = mkNode('YouLine', this.youLayer, 10, 40, -880, -505);
     }
@@ -379,7 +393,21 @@ export class DungeonGame extends Component {
         const bankrupt = panel('bankrupt', body, 104, 30, 0, charH * 0.45, hex('#b84a3a', 235), hex('#ffe9bd'), 2, 10);
         label(bankrupt, '信用破產', 18, '#ffffff', 0, 0, { bold: true });
         bankrupt.active = false;
-        const thinking = label(root, '', 20, '#ffe9bd', 0, charH + 6, { bold: true, outline: '#2a1408', outlineW: 3 });
+        const back = slot === 'tl' || slot === 'tr';
+        const side = slot === 'tl' ? -1 : 1;
+        // [x, y] for things that normally float over the head
+        const over = (dy: number): [number, number] => back ? [side * charH * 0.62, charH * 0.62 + dy * 0.4] : [0, charH + dy];
+        const thinking = label(root, '', 20, '#ffe9bd', ...over(6), { bold: true, outline: '#2a1408', outlineW: 3 });
+        // who closed this round: a red-gold ring on the cushion and a tag over the head
+        const closerRing = mkNode('closer-ring', root, 10, 10, 0, 6);
+        const cg = closerRing.addComponent(Graphics);
+        cg.fillColor = hex('#ff7a3a', 70); cg.ellipse(0, 0, charH * 0.6, charH * 0.15); cg.fill();
+        cg.lineWidth = 6; cg.strokeColor = hex('#ff9a3a', 240); cg.ellipse(0, 0, charH * 0.6, charH * 0.15); cg.stroke();
+        closerRing.active = false;
+        closerRing.setSiblingIndex(0);
+        const closerTag = panel('closer-tag', root, 104, 34, ...over(30), hex('#d9553f'), hex('#ffe9bd'), 3, 17);
+        label(closerTag, '結案者', 20, '#ffffff', 0, 0, { bold: true });
+        closerTag.active = false;
 
         let fan: Node | null = null, nameLbl: Label | null = null, chips: Node | null = null;
         if (slot !== 'you') {
@@ -388,11 +416,11 @@ export class DungeonGame extends Component {
             nameLbl = label(root, '', 20, '#fff3d9', 0, -34, { bold: true, outline: '#2a1408', outlineW: 3 });
             chips = mkNode('chips', root, 10, 30, 0, -66);
         }
-        const bubble = mkNode('bubble', root, 10, 10, 0, charH + 66);
+        const bubble = mkNode('bubble', root, 10, 10, ...(back ? [side * (charH * 0.62 + 40), charH * 0.95] as [number, number] : [0, charH + 66] as [number, number]));
         bubble.addComponent(Graphics);
         const bubbleLbl = label(bubble, '', 22, '#4a2a10', 0, 0, { bold: true });
         bubble.active = false;
-        const v: SeatView = { pid, slot, root, body, charSpr, glow, bubble, bubbleLbl, thinking, expr, bankrupt, fan, nameLbl, chips };
+        const v: SeatView = { pid, slot, root, body, charSpr, glow, bubble, bubbleLbl, thinking, expr, bankrupt, fan, nameLbl, chips, closerRing, closerTag };
         return v;
     }
 
@@ -419,29 +447,37 @@ export class DungeonGame extends Component {
         this.bannerPill = label(banner, '溫泉桌台準備中', 19, '#ffe9bd', 0, -26, { bold: true });
 
         // monster info panel
-        const info = panel('monster-info', h, 940, 124, 0, 368, hex('#2a1838', 205), hex('#c99a4e'), 3, 20);
-        this.infoName = mkNode('name-row', info, 10, 40, 0, 32);
-        this.infoRule = label(info, '', 22, '#fff3d9', 0, -8, { bold: true, w: 900 });
-        this.infoDeck = label(info, '', 17, '#d9c2a0', 0, -42);
+        const info = this.infoPanel = panel('monster-info', h, 940, 112, 0, 378, hex('#2a1838', 205), hex('#c99a4e'), 3, 20);
+        this.infoName = mkNode('name-row', info, 10, 40, 0, 28);
+        this.infoRule = label(info, '', 22, '#fff3d9', 0, -10, { bold: true, w: 900 });
+        this.infoDeck = label(info, '', 17, '#d9c2a0', 0, -40);
         onTap(info, () => this.openMonsterCard());
+        // the closer's banner takes the info panel's place while the table votes and flips
+        this.closeBanner = panel('close-banner', h, 1000, 112, 0, 378, hex('#5a1e2a', 238), hex('#ffb03a'), 4, 20);
+        this.closeBanner.active = false;
 
-        // estimate bar
-        const est = panel('estimate', h, 640, 52, 0, 278, hex('#2a1838', 190), null, 0, 16);
-        this.estLabel = label(est, '', 19, '#ffe9bd', 0, 10, { bold: true });
-        panel('bar-bg', est, 580, 12, 0, -13, hex('#000000', 120), null, 0, 6);
-        const fill = mkNode('bar-fill', est, 580, 12, -290, -13);
-        this.estFill = fill.addComponent(Graphics);
+        // the declared-power equation: always on, so the sum can be checked at a glance
+        const eq = panel('equation', h, 1280, 96, 0, 270, hex('#2a1838', 220), hex('#8a6a9a'), 2, 18);
+        this.eqRow = mkNode('eq-row', eq, 10, 36, 0, 18);
+        const bar = mkNode('eq-bar', eq, 10, 10, -600, -24);
+        this.eqBar = bar.addComponent(Graphics);
+        this.eqNote = label(eq, '', 16, '#d9c2a0', 230, -24, { ax: 0, bold: true });
 
         // action dock (bottom right)
-        const dock = panel('dock', h, 500, 270, 690, -395, hex('#2a1838', 225), hex('#c99a4e'), 3, 22);
-        this.statusLbl = label(dock, '', 21, '#fff3d9', 0, 98, { bold: true, w: 470 });
-        this.countdown = mkNode('countdown', dock, 440, 10, 0, 62);
-        panel('cd-bg', this.countdown, 440, 10, 0, 0, hex('#000000', 130), null, 0, 5);
-        const cdf = mkNode('cd-fill', this.countdown, 440, 10, -220, 0);
+        const dock = panel('dock', h, DOCK_W, 270, DOCK_X, -395, hex('#2a1838', 225), hex('#c99a4e'), 3, 22);
+        this.statusLbl = label(dock, '', 21, '#fff3d9', 0, 98, { bold: true, w: DOCK_W - 30 });
+        this.countdown = mkNode('countdown', dock, 400, 10, 0, 62);
+        panel('cd-bg', this.countdown, 400, 10, 0, 0, hex('#000000', 130), null, 0, 5);
+        const cdf = mkNode('cd-fill', this.countdown, 400, 10, -200, 0);
         this.countdownFill = cdf.addComponent(Graphics);
         this.countdown.active = false;
-        this.declareRow = mkNode('declare', dock, 480, 90, 0, 4);
-        this.actionRow = mkNode('actions', dock, 480, 70, 0, -88);
+        this.declareRow = mkNode('declare', dock, DOCK_W - 20, 90, 0, 4);
+        this.actionRow = mkNode('actions', dock, DOCK_W - 20, 70, 0, -88);
+
+        // voting on a close: big, bottom middle, with the numbers to decide on
+        this.votePanel = panel('vote', h, 1060, 300, -60, -382, hex('#2a1838', 240), hex('#ffb03a'), 4, 24);
+        blockInput(this.votePanel);
+        this.votePanel.active = false;
     }
 
     /* ---------- toast ---------- */
@@ -851,6 +887,9 @@ export class DungeonGame extends Component {
             const expr = this.exprOf(p);
             const isActive = G.turn === p.id && (G.phase === 'turn' || G.phase === 'challenge');
             v.glow.active = isActive;
+            const isCloser = (G.phase === 'attitude' || G.phase === 'settle') && G.closer === p.id;
+            v.closerRing.active = isCloser;
+            v.closerTag.active = isCloser;
             v.thinking.string = (isActive && p.isAI) ? '思考中…' : '';
             v.expr.string = expr ? (EXPR_BADGE[expr] || '') : '';
             v.bankrupt.active = p.bankrupt;
@@ -904,8 +943,6 @@ export class DungeonGame extends Component {
             this.layoutRow([n.node], 0, 'center');
             this.infoRule.string = '選好人數後開始，怪物會站上桌台中央。';
             this.infoDeck.string = '怪物牌堆・點怪物看完整卡';
-            this.estLabel.string = '尚未翻開怪物';
-            this.estFill.clear();
         } else {
             const m = G.monster;
             if (this.monsterMid !== String(m.id)) {
@@ -922,41 +959,197 @@ export class DungeonGame extends Component {
             this.layoutRow(row, 10, 'center');
             this.infoRule.string = '特殊規則：' + m.rule;
             this.infoDeck.string = '第 ' + (G.roundIdx + 1) + '／' + G.monsterDeck.length + ' 隻・剩下 ' + (G.monsterDeck.length - G.roundIdx - 1) + ' 隻・點怪物看完整卡';
-            const est = publicEstimate(G)!;
-            const condTxt = est.condNotes.length ? (est.condOk ? '・條件達成 ✓' : '・條件未滿 ✗') : '';
-            this.estLabel.string = '宣告估算 ' + est.total + ' / 需求 ' + m.hp + condTxt;
-            const enough = est.total >= m.hp && est.condOk;
-            const pct = Math.max(0, Math.min(1, est.total / m.hp));
-            this.estFill.clear();
-            if (pct > 0) drawRound(this.estFill, 580 * pct, 12, 6, hex(enough ? '#6fe05a' : '#ffb03a'), null, 0, 0, 0.5);
-            this.monsterAura.active = enough;
+            this.monsterAura.active = this.declaredPower()!.enough;
         }
-        (['sword', 'computer', 'leave'] as CardType[]).forEach(z => {
+        this.renderZones();
+        this.renderEquation();
+        this.renderCloseBanner();
+        this.renderVotePanel();
+    }
+
+    /** What the table knows of each played card: its face once flipped, otherwise what was declared. */
+    private knownCards(board: BoardEntry[]): Declared[] {
+        return board.map(e => e.revealed ? { type: e.card.type, val: e.card.val } : { type: e.declared.type, val: e.declared.val || 0 });
+    }
+    /** The declared power, split by zone the way the equation row shows it. */
+    private declaredPower() {
+        const G = this.G;
+        if (!G || !G.monster) return null;
+        const m = G.monster;
+        const r = calcPower(m, this.knownCards(G.board));
+        const sums: Record<CardType, number> = { sword: 0, computer: 0, leave: 0 };
+        r.parts.forEach(p => { sums[p.card.type] += p.value; });
+        const excluded = r.parts.filter(p => p.excluded).reduce((s, p) => s + p.value, 0);
+        const closer = G.closer >= 0 ? G.players[G.closer] : null;
+        const penalty = (G.phase === 'attitude' || G.phase === 'settle') && closer && closer.bankrupt ? 2 : 0;
+        const total = r.total - penalty;
+        return { m, r, sums, excluded, penalty, total, enough: total >= m.hp && r.condOk };
+    }
+
+    private renderZones() {
+        const G = this.G;
+        ZONE_TYPES.forEach(z => {
             const zv = this.zones[z];
             const entries = G ? G.board.filter(e => (e.revealed ? e.card.type : e.declared.type) === z) : [];
             zv.count.string = entries.length + ' 張';
             clearChildren(zv.pile);
             if (!entries.length) {
-                label(zv.pile, '尚無出牌', 18, '#ffffff', 0, 0).color = hex('#ffffff', 150);
-                zv.chip.string = ''; zv.more.node.active = false; return;
+                zv.total.string = '';
+                label(zv.pile, '尚無出牌', 18, '#ffffff', 0, 6).color = hex('#ffffff', 150);
+                return;
             }
-            const last4 = entries.slice(-4);
-            last4.forEach((e, i) => {
-                const s = sprite(zv.pile, this.sf(e.revealed ? cardImgPath(e.card) : 'img/cards/battle-back'), 44, 62, (i - (last4.length - 1) / 2) * 34, 0);
-                s.node.angle = (i - (last4.length - 1) / 2) * -5;
+            const m = G!.monster;
+            const sum = m ? calcPower(m, this.knownCards(entries)).parts.reduce((s, p) => s + p.value, 0) : 0;
+            zv.total.string = '合計 ' + signed(sum);
+            // one slot per card, each with its own declared label underneath: nothing overlaps
+            const slots = 5, cellW = (ZONE_W - 20) / slots;
+            const shown = entries.length > slots ? entries.slice(-(slots - 1)) : entries;
+            const cells = shown.length + (entries.length > slots ? 1 : 0);
+            const x0 = -((cells - 1) * cellW) / 2;
+            shown.forEach((e, i) => {
+                const x = x0 + i * cellW;
+                const lie = e.revealed && isLie(e.card, e.declared);
+                sprite(zv.pile, this.sf(e.revealed ? cardImgPath(e.card) : 'img/cards/battle-back'), 44, 62, x, 22);
+                if (lie) {
+                    const tag = panel('lie', zv.pile, 30, 22, x + 14, 44, hex('#d9553f'), hex('#ffe9bd'), 2, 8);
+                    label(tag, '謊', 15, '#ffffff', 0, 0, { bold: true });
+                }
+                const what = e.revealed ? shortLabel(e.card) : shortLabel(e.declared);
+                label(zv.pile, what, 19, lie ? '#ffb0a0' : e.revealed ? '#d6ffc4' : '#ffffff', x, -24, { bold: true, outline: '#2a1408', outlineW: 2 });
+                label(zv.pile, G!.players[e.by].name, 17, '#ffe9bd', x, -46, { bold: true });
             });
-            const chipText = (e: BoardEntry) => {
-                const who = G!.players[e.by].name;
-                if (e.revealed) return who + '：' + shortLabel(e.card) + (isLie(e.card, e.declared) ? '（宣' + shortLabel(e.declared) + '）' : '');
-                return who + '：' + shortLabel(e.declared);
-            };
-            const rev = entries.slice().reverse(), lastE = rev[0];
-            zv.chip.string = chipText(lastE);
-            zv.chip.color = hex(lastE.revealed && isLie(lastE.card, lastE.declared) ? '#ffb0a0' : '#ffffff');
-            zv.more.node.active = rev.length > 1;
-            zv.more.setText('＋' + (rev.length - 1));
-            zv.older = rev.slice(1).map(chipText).join('、');
+            if (entries.length > slots) {
+                const older = entries.slice(0, entries.length - shown.length);
+                zv.older = older.map(e => G!.players[e.by].name + '：' + (e.revealed ? shortLabel(e.card) : shortLabel(e.declared))).join('、');
+                const st = ZONE_STYLE[z];
+                const more = new Btn(zv.pile, '＋' + older.length, 46, 58, x0 + shown.length * cellW, 20,
+                    { fill: '#fff3d9', stroke: '#8a5a2b', text: '#5a3414', fontSize: 17, radius: 10 },
+                    () => { this.sfx('click'); this.toast(st.name + '先前的牌', zv.older, 4200); });
+                label(zv.pile, '先前', 17, '#ffe9bd', more.node.position.x, -24, { bold: true });
+            }
         });
+    }
+
+    /** Builds the equation chips into `row`: zone sums ＋ … ＝ total ／ need, then whether it's enough. */
+    private equationChips(row: Node, big: boolean): Node[] {
+        const d = this.declaredPower()!, m = d.m, fs = big ? 20 : 19;
+        const list: Node[] = [];
+        const op = (s: string) => list.push(label(row, s, big ? 26 : 24, '#ffe9bd', 0, 0, { bold: true }).node);
+        ZONE_TYPES.forEach((z, i) => {
+            const st = ZONE_STYLE[z], n = d.r.counts[z];
+            if (i) op('＋');
+            const text = z === 'leave' ? st.short + ' ' + n + ' 張×' + m.leave + '＝' + signed(d.sums[z]) : st.short + ' ' + n + ' 張 ' + signed(d.sums[z]);
+            list.push(this.chip(row, text, st.fill, '#ffffff', fs));
+        });
+        if (d.excluded) { op('－'); list.push(this.chip(row, (m.excludeHigh ? '最高' : '最低') + '一張不計 ' + signed(-d.excluded), '#6c6274', '#ffffff', fs)); }
+        if (d.penalty) { op('－'); list.push(this.chip(row, '結案者信用破產 −2', '#b84a3a', '#ffffff', fs)); }
+        op('＝');
+        list.push(this.chip(row, '宣告總和 ' + d.total, '#ffd24d', '#3b1d08', fs + 4));
+        op('／');
+        list.push(this.chip(row, '需求 ' + m.hp, '#d9553f', '#ffffff', fs + 4));
+        const short = m.hp - d.total;
+        list.push(this.chip(row, d.enough ? '✓ 夠了' : short > 0 ? '✗ 還差 ' + short : '✗ 條件未滿', d.enough ? '#6fbf5a' : '#e08a1e', '#ffffff', fs));
+        d.r.condNotes.forEach(c => list.push(this.chip(row, c.text.replace('魔法電腦', '電腦').replace('文具寶劍', '寶劍'), c.ok ? '#3f6e32' : '#8c2f25', '#ffffff', fs - 3)));
+        return list;
+    }
+
+    private renderEquation() {
+        const row = this.eqRow, g = this.eqBar;
+        clearChildren(row);
+        g.clear();
+        row.setScale(1, 1, 1);
+        const d = this.declaredPower();
+        if (!d) {
+            const n = label(row, '尚未翻開怪物：翻開後這裡會算出全桌宣告的戰力', 21, '#ffe9bd', 0, 0, { bold: true });
+            this.layoutRow([n.node], 0, 'center');
+            this.eqNote.string = '';
+            return;
+        }
+        const w = this.layoutRow(this.equationChips(row, false), 8, 'center');
+        if (w > 1240) row.setScale(1240 / w, 1240 / w, 1);
+        // bar: one coloured piece per zone, minus pieces hatched at the end, white line at the need
+        const W = 800, H = 16;
+        const pos = ZONE_TYPES.reduce((s, z) => s + Math.max(0, d.sums[z]), 0);
+        const neg = ZONE_TYPES.reduce((s, z) => s + Math.max(0, -d.sums[z]), 0) + d.excluded + d.penalty;
+        const maxV = Math.max(d.m.hp * 1.3, pos * 1.05, 1);
+        drawRound(g, W, H, H / 2, hex('#000000', 130), null, 0, 0, 0.5);
+        let x = 0;
+        ZONE_TYPES.forEach(z => {
+            const v = Math.max(0, d.sums[z]); if (!v) return;
+            const w2 = W * v / maxV;
+            g.fillColor = hex(ZONE_STYLE[z].bar); g.rect(x, -H / 2, w2, H); g.fill();
+            x += w2;
+        });
+        if (neg > 0 && x > 0) {
+            const w2 = Math.min(x, W * neg / maxV);
+            g.fillColor = hex('#1a0a0a', 210); g.rect(x - w2, -H / 2, w2, H); g.fill();
+            g.strokeColor = hex('#ff6a50'); g.lineWidth = 2; g.rect(x - w2, -H / 2, w2, H); g.stroke();
+        }
+        const nx = W * d.m.hp / maxV;
+        g.strokeColor = hex('#ffffff'); g.lineWidth = 4; g.moveTo(nx, -H / 2 - 7); g.lineTo(nx, H / 2 + 7); g.stroke();
+        this.eqNote.string = '白線＝需求 ' + d.m.hp + '・宣告可能說謊，翻牌才算數';
+    }
+
+    private renderCloseBanner() {
+        const G = this.G, B = this.closeBanner;
+        const show = !!G && !!G.monster && G.closer >= 0 && (G.phase === 'attitude' || G.phase === 'settle');
+        B.active = show;
+        this.infoPanel.active = !show;
+        clearChildren(B);
+        if (!show) return;
+        const m = G!.monster!, closer = G!.players[G!.closer];
+        spriteH(B, this.sf(charPath(closer.charKey)), 96, -440, -6);
+        label(B, (closer.id === 0 ? '你' : closer.name) + ' 宣告結案！挑戰「' + m.name + '」', 32, '#ffd24d', -380, 26, { bold: true, ax: 0, outline: '#4a2008', outlineW: 3 });
+        const row = mkNode('facts', B, 10, 30, -380, -14);
+        const chips = [
+            this.chip(row, '需求 ' + m.hp, '#d9553f', '#ffffff', 18),
+            this.chip(row, '成功 +' + m.score + ' 分', '#f2a03a', '#3b1d08', 18),
+            this.chip(row, '假單＝' + m.leave, '#6fbf5a', '#ffffff', 18),
+        ];
+        if (closer.bankrupt) chips.push(this.chip(row, '結案者信用破產：總戰力 −2', '#b84a3a', '#ffffff', 18));
+        this.layoutRow(chips, 8, 'left');
+        label(B, '特殊規則：' + m.rule, 19, '#fff3d9', -380, -44, { bold: true, ax: 0 });
+    }
+
+    /** The vote on a close. Shown to everyone while the table votes; buttons only for whoever still has to vote. */
+    private renderVotePanel() {
+        const G = this.G, V = this.votePanel;
+        const show = !!G && !!G.monster && G.phase === 'attitude' && G.closer >= 0;
+        V.active = show;
+        clearChildren(V);
+        if (!show) return;
+        const closer = G!.players[G!.closer];
+        const voters = G!.players.filter(p => p.id !== closer.id);
+        const shown = voters.some(p => p.attitudeShown);
+        const title = closer.id === 0 ? '你宣告結案了！等大家表態' : shown ? '表態揭曉！' : closer.name + ' 宣告結案！你覺得會成功嗎？';
+        label(V, title, 30, '#ffd24d', 0, 118, { bold: true, outline: '#4a2008', outlineW: 3 });
+        const row = mkNode('sum', V, 10, 36, 0, 70);
+        const w = this.layoutRow(this.equationChips(row, true), 8, 'center');
+        if (w > 1010) row.setScale(1010 / w, 1010 / w, 1);
+        label(V, '桌上可能有謊話：翻牌後的「實際總和 ≥ 需求」而且特殊條件達成，結案才算成功。', 18, '#d9c2a0', 0, 32, { bold: true });
+        const pick = this.votePick;
+        if (pick) {
+            const b1 = new Btn(V, '力挺：結案成功你 +2', 460, 96, -245, -40, STYLE.green, () => pick('support'));
+            const b2 = new Btn(V, '訕笑：結案失敗你 +2', 460, 96, 245, -40, STYLE.danger, () => pick('scoff'));
+            [b1, b2].forEach((b, i) => {
+                b.lbl.fontSize = 26;
+                b.lbl.node.setPosition(30, 0);
+                sprite(b.node, this.sf(i ? 'img/cards/attitude-scoff' : 'img/cards/attitude-support'), 52, 74, -230 + 46, 0);
+            });
+        } else {
+            const mine = closer.id === 0 ? null : this.myVote;
+            const msg = closer.id === 0 ? '其他人正在決定力挺或訕笑…'
+                : mine ? '你選了「' + (mine === 'support' ? '力挺' : '訕笑') + '」' + (shown ? '' : '，等其他人表態…') : '等待表態…';
+            label(V, msg, 26, '#fff3d9', 0, -40, { bold: true });
+        }
+        // progress: who has voted (and how, once shown)
+        const done = voters.filter(p => p.attitude || (p.id === 0 && this.myVote)).length;
+        const parts = voters.map(p => {
+            const name = p.id === 0 ? '你' : p.name;
+            if (p.attitudeShown) return name + ' ' + (p.attitude === 'support' ? '力挺' : '訕笑');
+            return name + ' ' + (p.attitude || (p.id === 0 && this.myVote) ? '✓' : '…');
+        });
+        label(V, '表態進度 ' + done + '／' + voters.length + '：' + parts.join('・'), 20, '#ffe9bd', 0, -118, { bold: true });
     }
     private renderHand() {
         const G = this.G; const hand = this.hand;
@@ -965,16 +1158,16 @@ export class DungeonGame extends Component {
         const me = G.players[0], n = me.hand.length;
         const myTurn = G.phase === 'turn' && G.turn === 0;
         opacity(hand).opacity = myTurn || G.phase === 'setup' ? 255 : 190;
-        const CW = 124, CH = 174;
-        const stepK = n <= 5 ? .67 : n === 6 ? .58 : n === 7 ? .52 : n === 8 ? .46 : .42;
-        const step = CW * stepK;
+        const CW = CARD_W, CH = CARD_H;
+        // big cards; overlap more as the hand grows, so it never runs into your capybara or the dock
+        const step = n > 1 ? Math.min(CW * 0.64, (HAND_MAX_W - CW) / (n - 1)) : 0;
         let selNode: Node | null = null;
         me.hand.forEach((c, i) => {
             const off = i - (n - 1) / 2;
             const sel = this.ui.selected === i;
-            const s = sprite(hand, this.sf(cardImgPath(c)), CW, CH, off * step, -Math.abs(off) * 4 + (sel ? 40 : 0));
-            s.node.angle = -off * 2.6;
-            if (sel) { s.node.setScale(1.13, 1.13, 1); selNode = s.node; }
+            const s = sprite(hand, this.sf(cardImgPath(c)), CW, CH, off * step, -Math.abs(off) * 5 + (sel ? 46 : 0));
+            s.node.angle = -off * 2.4;
+            if (sel) { s.node.setScale(1.1, 1.1, 1); selNode = s.node; }
             onTap(s.node, () => this.onHandCardClick(i));
         });
         if (selNode) (selNode as Node).setSiblingIndex(hand.children.length - 1);
@@ -988,7 +1181,7 @@ export class DungeonGame extends Component {
     private setActions(btns: { text: string; style?: BtnStyle; cb?: () => void; disabled?: boolean; icon?: string }[]) {
         clearChildren(this.actionRow);
         if (!btns.length) return;
-        const w = btns.length === 1 ? 320 : 225, gap = 14;
+        const w = btns.length === 1 ? 320 : 200, gap = 12;
         const x0 = -((btns.length - 1) * (w + gap)) / 2;
         btns.forEach((b, i) => {
             const btn = new Btn(this.actionRow, b.text, w, 66, x0 + i * (w + gap), 0, b.style || STYLE.normal, b.cb || null);
@@ -1037,6 +1230,7 @@ export class DungeonGame extends Component {
         G.monster = G.monsterDeck[G.roundIdx];
         G.board = []; G.closer = -1;
         G.players.forEach(p => { p.attitude = null; p.attitudeShown = false; });
+        this.myVote = null; this.votePick = null;
         G.phase = 'turn';
         this.ui.selected = -1; this.ui.declare = null;
         this.renderAll(); this.setActions([]); this.hideDeclare();
@@ -1151,17 +1345,17 @@ export class DungeonGame extends Component {
         const me = this.G!.players[0], row = this.declareRow;
         clearChildren(row);
         const options: Declared[] = [{ type: 'sword', val: 1 }, { type: 'sword', val: 2 }, { type: 'computer', val: 1 }, { type: 'computer', val: 2 }, { type: 'leave', val: 0 }];
-        label(row, me.bankrupt ? '信用破產・明牌宣告' : '宣告為', 19, '#ffe9bd', -230, 30, { bold: true, ax: 0 });
+        label(row, me.bankrupt ? '信用破產・明牌宣告' : '宣告為', 19, '#ffe9bd', -200, 30, { bold: true, ax: 0 });
         const lying = !!this.ui.declare && isLie(actual, this.ui.declare);
         if (lying) {
-            const tag = panel('lie', row, 96, 28, 180, 30, hex('#d9553f'), hex('#ffe9bd'), 2, 14);
+            const tag = panel('lie', row, 96, 28, 150, 30, hex('#d9553f'), hex('#ffe9bd'), 2, 14);
             label(tag, '說謊中', 17, '#ffffff', 0, 0, { bold: true });
         }
         options.forEach((o, idx) => {
             const sel = !!this.ui.declare && this.ui.declare.type === o.type && this.ui.declare.val === o.val;
             const dis = me.bankrupt && !(o.type === actual.type && o.val === actual.val);
             const st: BtnStyle = sel ? STYLE.sel : (o.type === 'sword' ? { fill: '#f6c3b4', stroke: '#8c2f25', text: '#5a160e' } : o.type === 'computer' ? { fill: '#bcd8f4', stroke: '#24508a', text: '#10305a' } : { fill: '#cfe8bf', stroke: '#3f6e32', text: '#1f3e14' });
-            const b = new Btn(row, o.type === 'leave' ? '假單' : (o.type === 'sword' ? '寶劍 ' : '電腦 ') + o.val, 88, 50, (idx - 2) * 95, -14, { ...st, fontSize: 19, radius: 14 }, () => {
+            const b = new Btn(row, o.type === 'leave' ? '假單' : (o.type === 'sword' ? '寶劍 ' : '電腦 ') + o.val, 78, 50, (idx - 2) * 83, -14, { ...st, fontSize: 19, radius: 14 }, () => {
                 this.ui.declare = options[idx]; this.sfx('click'); this.showDeclareMenu(actual);
             });
             if (dis) b.setEnabled(false);
@@ -1264,7 +1458,7 @@ export class DungeonGame extends Component {
             this.ui.countdownLeft = 8;
             this.ui.countdownResolve = resolve;
             this.countdown.active = true;
-            drawRound(this.countdownFill, 440, 10, 5, hex('#ffd24d'), null, 0, 0, 0.5);
+            drawRound(this.countdownFill, 400, 10, 5, hex('#ffd24d'), null, 0, 0, 0.5);
             const declarer = this.G!.players[entry.by];
             this.setStatus(declarer.name + ' 宣告「' + declareLabel(entry.declared) + '」・質疑？8 秒');
             this.setActions([
@@ -1367,15 +1561,15 @@ export class DungeonGame extends Component {
                 this.bubble(p.id, '表態好了', 1200);
                 this.renderAll();
             } else {
-                this.setStatus('你覺得這次結案會成功嗎？選一面表態卡');
+                G.turn = p.id;
+                this.setStatus('輪到你表態：在下方選力挺或訕笑');
                 p.attitude = await new Promise<'support' | 'scoff'>(resolve => {
-                    this.setActions([
-                        { text: '力挺（成功 +2）', style: STYLE.green, icon: 'img/cards/attitude-support', cb: () => { this.sfx('click'); resolve('support'); } },
-                        { text: '訕笑（失敗 +2）', style: STYLE.danger, icon: 'img/cards/attitude-scoff', cb: () => { this.sfx('click'); resolve('scoff'); } },
-                    ]);
+                    this.votePick = v => { this.sfx('click'); this.votePick = null; this.myVote = v; resolve(v); };
+                    this.setActions([]);
+                    this.renderAll();
                 });
                 if (token !== this.gameToken) return;
-                this.setActions([]);
+                this.setStatus('已表態');
                 this.bubble(0, '表態好了', 1200);
                 this.renderAll();
             }
@@ -1432,99 +1626,203 @@ export class DungeonGame extends Component {
         }
         this.log('結算：總戰力 ' + finalTot + '／需求 ' + m.hp + (result.condOk ? '' : '（特殊條件未達成）') + ' → ' + (success ? '結案成功' : '結案失敗') + '。' + changes.join('；'), success ? 'lg-good' : 'lg-bad');
 
-        await this.showSettlePaper(m, closer.name, G.board, by => G.players[by].name, result, success, finalTot, penalty, changes, G.roundIdx >= G.monsterDeck.length - 1, null);
+        const people: SettlePerson[] = G.players.map(p => ({ name: p.id === 0 ? '你' : p.name, closer: p.id === closer.id, attitude: p.id === closer.id ? null : p.attitude }));
+        await this.showSettlePaper(m, closer.name, G.board, by => G.players[by].name, result, success, finalTot, penalty, changes, G.roundIdx >= G.monsterDeck.length - 1, null, people);
         if (token !== this.gameToken) return;
         await this.monsterSettleReaction(closer, success, m, token);
     }
 
-    /** The results sheet. Resolves when it closes (its button, or settleClose() from outside). */
+    /**
+     * The results sheet: the played cards are flipped one at a time (翻下一張), each showing what was declared,
+     * what it really is and what it adds; then the monster's rule corrections; then the verdict and everyone's points.
+     * Resolves when it closes (its last button, or settleClose() from outside).
+     */
     private async showSettlePaper(m: Monster, closerName: string, board: BoardEntry[], nameOf: (by: number) => string, result: PowerResult,
-        success: boolean, finalTot: number, penalty: number, changes: string[], last: boolean, onNext: (() => void) | null) {
+        success: boolean, finalTot: number, penalty: number, changes: string[], last: boolean, onNext: (() => void) | null,
+        people: SettlePerson[]) {
         const o = this.ovSettle, P = o.paper;
         clearChildren(P);
-        label(P, m.name + ' 結算', 40, '#7a3e12', 0, 450, { bold: true });
-        // left column
-        const LX = -520;
-        const smImg = spriteH(P, this.sf(monsterCharPath(m)), 250, LX, 250);
-        label(P, '總戰力 ' + finalTot + ' / 需求 ' + m.hp, 28, '#5a3414', LX, 95, { bold: true });
-        panel('sp-bg', P, 420, 22, LX, 58, hex('#e5d2ad'), hex('#b98a4a'), 2, 11);
-        const spFillNode = mkNode('sp-fill', P, 420, 22, LX - 210, 58);
-        const spFill = spFillNode.addComponent(Graphics);
-        const banner = panel('banner', P, 420, 76, LX, -15, hex(success ? '#6fbf5a' : '#d9553f'), hex(success ? '#2f6a22' : '#6e1d12'), 4, 20);
-        label(banner, success ? '結案成功！' : '結案失敗…', 40, '#ffffff', 0, 0, { bold: true, outline: success ? '#2f6a22' : '#6e1d12', outlineW: 3 });
-        label(P, closerName + ' 取得怪物卡（' + (success ? '正面朝上，價值 ' + m.score + ' 分' : '背面朝上，最終 −2 分') + '）', 20, '#8a6238', LX, -88, { bold: true, w: 520 });
-        label(P, changes.join('\n'), 23, '#7a3e12', LX, -190, { bold: true, w: 520, lineH: 32 });
-        new Btn(P, last ? '看最終結算' : '下一隻怪物', 320, 74, LX, -420, STYLE.primary, () => {
+        label(P, '翻牌判決：' + m.name, 40, '#7a3e12', 0, 452, { bold: true });
+        label(P, closerName + ' 結案・需求 ' + m.hp + '・成功 +' + m.score + ' 分・假單＝' + m.leave + '・特殊規則：' + m.rule, 21, '#8a6238', 0, 406, { bold: true });
+
+        // left: monster, running total, verdict, points
+        const LX = -575;
+        const smImg = spriteH(P, this.sf(monsterCharPath(m)), 210, LX, 245);
+        const totalLbl = label(P, '', 34, '#5a3414', LX, 112, { bold: true });
+        const BW = 440, BH = 24;
+        panel('sp-bg', P, BW, BH, LX, 74, hex('#e5d2ad'), hex('#b98a4a'), 2, 12);
+        const barNode = mkNode('sp-fill', P, BW, BH, LX - BW / 2, 74);
+        const bar = barNode.addComponent(Graphics);
+        const condRow = mkNode('cond', P, 10, 30, LX, 34);
+        const verdict = mkNode('verdict', P, 460, 420, LX, -190);
+        // right: the cards, then the step-by-step log
+        const RX = 200, RW = 1080;
+        const n = board.length;
+        const perRow = Math.min(7, Math.max(1, n)), cellW = 152, cellH = 232;
+        const rows = Math.max(1, Math.ceil(n / perRow));
+        // more than two rows of cards: shrink the grid so the log keeps its room
+        const gridScale = rows > 2 ? 2 / rows : 1;
+        const gridTop = 380, gridH = rows * cellH * gridScale;
+        const grid = mkNode('grid', P, perRow * cellW, rows * cellH, RX, gridTop - gridH / 2);
+        grid.setScale(gridScale, gridScale, 1);
+        if (!n) label(P, '桌上沒有任何戰鬥卡', 24, '#8a6238', RX, 300, { bold: true });
+        type Cell = { card: Sprite; top: Label; bottom: Label; node: Node };
+        const cells: Cell[] = board.map((e, i) => {
+            const col = i % perRow, r = Math.floor(i / perRow);
+            const x = -perRow * cellW / 2 + cellW / 2 + col * cellW, y = rows * cellH / 2 - cellH / 2 - r * cellH;
+            const node = mkNode('cell', grid, cellW, cellH, x, y);
+            const card = sprite(node, this.sf('img/cards/battle-back'), 114, 160, 0, 30);
+            const top = label(node, '宣告 ' + shortLabel(e.declared), 21, '#5a3414', 0, -66, { bold: true });
+            const bottom = label(node, nameOf(e.by), 19, '#8a6238', 0, -94, { bold: true });
+            return { card, top, bottom, node };
+        });
+        const logTop = gridTop - gridH - 10;
+        const logH = Math.max(150, logTop + 388);
+        const logBox = panel('log', P, RW, logH, RX, logTop - logH / 2, hex('#f6e3bf'), hex('#d4ad72'), 2, 16);
+        const logLbl = label(logBox, '', 22, '#5a3414', -RW / 2 + 20, logH / 2 - 14, { w: RW - 40, align: 'left', ax: 0, ay: 1, valign: 'top', lineH: 30 });
+        const lines: string[] = [];
+        const addLine = (s: string) => {
+            lines.push(s);
+            const max = Math.floor((logH - 24) / 30);
+            logLbl.string = lines.slice(-max).join('\n');
+        };
+
+        let running = 0;
+        const counts: Record<CardType, number> = { sword: 0, computer: 0, leave: 0 };
+        const drawBar = (val: number, done: boolean) => {
+            totalLbl.string = '實際總和 ' + val + ' ／ 需求 ' + m.hp;
+            totalLbl.color = hex(done ? (success ? '#2f8a22' : '#c0392b') : '#5a3414');
+            bar.clear();
+            const maxV = Math.max(m.hp * 1.3, val, 1);
+            if (val > 0) drawRound(bar, BW * Math.min(1, val / maxV), BH, BH / 2, hex(val >= m.hp ? '#6fe05a' : '#ffb03a'), null, 0, 0, 0.5);
+            const nx = BW * m.hp / maxV;
+            bar.strokeColor = hex('#7a3e12'); bar.lineWidth = 4; bar.moveTo(nx, -BH / 2 - 8); bar.lineTo(nx, BH / 2 + 8); bar.stroke();
+        };
+        const drawCond = () => {
+            clearChildren(condRow);
+            if (!m.need) return;
+            const list = (Object.keys(m.need) as CardType[]).map(z => {
+                const need = (m.need as any)[z], ok = counts[z] >= need;
+                return this.chip(condRow, ZONE_STYLE[z].short + ' ' + counts[z] + '／需 ' + need + (ok ? ' ✓' : ''), ok ? '#6fbf5a' : '#b98a4a', '#ffffff', 17);
+            });
+            this.layoutRow(list, 6, 'center');
+        };
+        drawBar(0, false); drawCond();
+        addLine('全桌 ' + n + ' 張蓋牌，按「翻下一張」一張一張翻開：說謊的牌會標出來，總和用實際的牌算。');
+
+        const shake = () => {
+            if (!smImg.isValid) return;
+            Tween.stopAllByTarget(smImg.node);
+            smImg.node.setPosition(LX, 245, 0);
+            tween(smImg.node).to(0.08, { position: new Vec3(LX - 12, 245, 0) }).to(0.08, { position: new Vec3(LX + 8, 245, 0) }).to(0.08, { position: new Vec3(LX, 245, 0) }).start();
+        };
+        const flip = (i: number, quick: boolean) => {
+            const e = board[i], part = result.parts[i], c = cells[i];
+            const lie = isLie(e.card, e.declared);
+            const show = () => {
+                c.card.spriteFrame = this.sf(cardImgPath(e.card));
+                c.top.string = '實際 ' + shortLabel(e.card) + ' ' + signed(part.value);
+                c.top.color = hex(part.value > 0 ? '#2f8a22' : part.value < 0 ? '#c0392b' : '#8f8596');
+                c.bottom.string = nameOf(e.by) + (lie ? '・宣' + shortLabel(e.declared) : '');
+                if (lie) {
+                    const tag = panel('lie', c.node, 84, 34, 0, 112, hex('#d9553f'), hex('#7a1d12'), 2, 12);
+                    label(tag, '說謊！', 21, '#ffffff', 0, 0, { bold: true });
+                }
+            };
+            if (quick) show();
+            else {
+                tween(c.card.node).to(0.12, { scale: new Vec3(0, 1, 1) }).call(show).to(0.16, { scale: new Vec3(1.08, 1.08, 1) }).to(0.08, { scale: new Vec3(1, 1, 1) }).start();
+                this.sfx('flip');
+                shake();
+            }
+            running += part.value;
+            counts[e.card.type]++;
+            addLine((i + 1) + '. ' + nameOf(e.by) + ' 宣告「' + declareLabel(e.declared) + '」→ 實際「' + cardLabel(e.card) + '」' + (lie ? '（說謊！）' : '') +
+                '：' + (part.note && part.card.type !== 'leave' ? part.note + '，' : '') + (e.card.type === 'leave' ? '假單＝' + m.leave + '，' : '') + signed(part.value) + '　累計 ' + running);
+        };
+        // rule corrections that only make sense once every card is up
+        const hasRules = result.parts.some(p => p.excluded) || penalty > 0 || result.condNotes.length > 0;
+        const applyRules = () => {
+            result.parts.forEach((p, i) => {
+                if (!p.excluded) return;
+                running -= p.value;
+                const c = cells[i];
+                c.top.string = '不計（' + shortLabel(p.card) + '）';
+                c.top.color = hex('#8f8596');
+                opacity(c.card.node).opacity = 110;
+                addLine('規則修正：' + m.name + '「' + m.rule + '」→ ' + cardLabel(p.card) + ' 不計，' + signed(-p.value) + '　累計 ' + running);
+            });
+            if (penalty) { running -= penalty; addLine('規則修正：結案者信用破產，總戰力 −' + penalty + '　累計 ' + running); }
+            result.condNotes.forEach(cn => addLine('特殊條件：' + cn.text));
+        };
+
+        const people2 = people.map(p => {
+            if (p.closer) return { p, pts: success ? 3 : 0, why: success ? '結案成功・正面怪物（最後 +' + m.score + '）' : '結案失敗・背面怪物（最後 −2）' };
+            if (!p.attitude) return { p, pts: 0, why: '沒有表態' };
+            const hit = (p.attitude === 'support') === success;
+            return { p, pts: hit ? 2 : 0, why: (p.attitude === 'support' ? '力挺' : '訕笑') + (hit ? '猜中 +2' : '沒猜中 0') };
+        });
+        const showVerdict = () => {
+            running = finalTot;
+            drawBar(finalTot, true);
+            const why = finalTot < m.hp ? '實際總和 ' + finalTot + ' 不到需求 ' + m.hp : !result.condOk ? '特殊條件沒有達成' : '實際總和 ' + finalTot + ' ≥ 需求 ' + m.hp + (result.condNotes.length ? '，條件也達成' : '');
+            addLine('判決：' + why + ' → ' + (success ? '結案成功！' : '結案失敗…'));
+            const ban = panel('banner', verdict, 440, 78, 0, 170, hex(success ? '#6fbf5a' : '#d9553f'), hex(success ? '#2f6a22' : '#6e1d12'), 4, 20);
+            label(ban, success ? '結案成功！' : '結案失敗…', 40, '#ffffff', 0, 0, { bold: true, outline: success ? '#2f6a22' : '#6e1d12', outlineW: 3 });
+            label(verdict, why, 22, '#8a6238', 0, 110, { bold: true, w: 440 });
+            label(verdict, '這一輪得分', 24, '#7a3e12', 0, 70, { bold: true });
+            people2.forEach((x, i) => {
+                const y = 28 - i * 52;
+                const row = panel('pt', verdict, 440, 46, 0, y, hex(x.pts > 0 ? '#e4f4d8' : '#f6e3bf'), hex('#d4ad72'), 2, 12);
+                label(row, x.p.name, 22, '#5a3414', -205, 0, { bold: true, ax: 0 });
+                label(row, x.why, 18, '#8a6238', 20, 0, { ax: 0.5, bold: true });
+                label(row, x.pts ? '+' + x.pts : '0', 26, x.pts ? '#2f8a22' : '#8f8596', 205, 0, { bold: true, ax: 1 });
+            });
+            this.sfx(success ? 'good' : 'bad');
+            if (smImg.isValid) {
+                if (success) tween(smImg.node).to(0.5, { angle: 80 }, { easing: 'quadIn' }).start();
+                else tween(smImg.node).repeat(3, tween(smImg.node).to(0.15, { position: new Vec3(LX, 267, 0) }).to(0.15, { position: new Vec3(LX, 245, 0) })).start();
+            }
+        };
+
+        // the steps the big button walks through
+        let flipped = 0, stage: 'flip' | 'rules' | 'verdict' | 'done' = n ? 'flip' : hasRules ? 'rules' : 'verdict';
+        const close = () => {
             this.sfx('click'); if (onNext) onNext(); this.showOverlay(o, false);
             const r = (o as any)._resolve; (o as any)._resolve = null; if (r) r();
+        };
+        const main = new Btn(P, '', 420, 78, RX - 150, -440, STYLE.primary, () => { if (stage !== 'done') this.sfx('click'); advance(false); });
+        const all = new Btn(P, '全部翻開', 240, 66, RX + 220, -440, STYLE.normal, () => {
+            this.sfx('click');
+            while (stage === 'flip') advance(true);
+            if (stage === 'rules') advance(true);
+            if (stage === 'verdict') advance(true);
         });
-        // right column: cards
-        const RX0 = -200, RW = 960;
-        if (!board.length) label(P, '桌上沒有任何戰鬥卡', 24, '#8a6238', RX0 + RW / 2, 300, { bold: true });
-        const perRow = 8, cw = 96, ch = 134, cellW = 120, cellH = 200;
-        board.forEach((e, i) => {
-            const part = result.parts[i];
-            const col = i % perRow, rowI = Math.floor(i / perRow);
-            const x = RX0 + cellW / 2 + col * cellW, y = 330 - rowI * cellH;
-            const cell = mkNode('cell', P, cellW, cellH, x, y);
-            sprite(cell, this.sf(cardImgPath(e.card)), cw, ch, 0, 20);
-            label(cell, nameOf(e.by), 17, '#5a3414', 0, -64, { bold: true });
-            const valTxt = part.excluded ? '不計' : (part.value > 0 ? '+' + part.value : '' + part.value);
-            const col2 = part.excluded || part.value === 0 ? '#8f8596' : (part.value > 0 ? '#2f8a22' : '#c0392b');
-            label(cell, shortLabel(e.card) + ' ' + valTxt, 18, col2, 0, -88, { bold: true });
-            opacity(cell).opacity = 0;
-            cell.setScale(0.6, 0.6, 1);
-            tween(cell).delay(i * 0.16).to(0.25, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-            tween(opacity(cell)).delay(i * 0.16).to(0.2, { opacity: 255 }).start();
-        });
-        // calc lines
-        const calc: string[] = result.parts.map((part, i) => nameOf(board[i].by) + '的' + cardLabel(part.card) + (part.note ? '（' + part.note + '）' : '') + ' → ' + (part.excluded ? '不計' : part.value));
-        result.notes.forEach(n => calc.push(n));
-        result.condNotes.forEach(c => calc.push('特殊條件：' + c.text));
-        if (penalty) calc.push('結案者信用破產，總戰力 −2');
-        const rows = Math.max(1, Math.ceil(board.length / perRow));
-        const calcY = 330 - rows * cellH + 70;
-        const calcTxt = label(P, (calc.length ? calc.join('\n') : '無戰鬥卡，總戰力 0'), calc.length > 12 ? 16 : 19, '#5a3414', 0, 0,
-            { w: RW - 40, align: 'left', ax: 0, ay: 1, valign: 'top', lineH: calc.length > 12 ? 21 : 26 });
-        calcTxt.updateRenderData(true);
-        const txtH = calcTxt.node.getComponent(UITransform)!.height;
-        const boxH = Math.min(calcY + 480, txtH + 80);
-        const calcBox = panel('calc', P, RW, boxH, RX0 + RW / 2, calcY - boxH / 2, hex('#f6e3bf'), hex('#d4ad72'), 2, 16);
-        calcTxt.node.setParent(calcBox);
-        calcTxt.node.setPosition(-RW / 2 + 20, boxH / 2 - 16, 0);
-        label(calcBox, '總戰力 ' + finalTot + '／需求 ' + m.hp + (result.condOk ? '' : '・特殊條件未達成'), 26, success ? '#2f6a22' : '#c0392b', 0,
-            -boxH / 2 + 28, { bold: true });
+        const label2 = () => {
+            if (stage === 'flip') main.setText('翻下一張（' + (flipped + 1) + '／' + n + '）');
+            else if (stage === 'rules') main.setText('套用怪物規則');
+            else if (stage === 'verdict') main.setText('看判決');
+            else main.setText(last ? '看最終結算' : '繼續：下一隻怪物');
+            all.node.active = stage !== 'done';
+        };
+        const advance = (quick: boolean) => {
+            if (stage === 'flip') {
+                flip(flipped, quick); flipped++;
+                drawBar(running, false); drawCond();
+                if (flipped >= n) stage = hasRules ? 'rules' : 'verdict';
+            } else if (stage === 'rules') {
+                applyRules(); drawBar(running, false); stage = 'verdict';
+            } else if (stage === 'verdict') {
+                showVerdict(); stage = 'done';
+            } else { close(); return; }
+            label2();
+        };
+        (o as any)._advance = advance;
+        label2();
 
         this.showOverlay(o, true);
-        this.sfx(success ? 'good' : 'bad');
         this.renderAll();
-        // monster flinches as each card flips; power bar fills stepwise
-        const flipCount = Math.max(1, board.length);
-        let flipStep = 0;
-        const target = Math.max(0, Math.min(1, finalTot / m.hp));
-        const flipTimer = setInterval(() => {
-            flipStep++;
-            if (smImg.isValid) {
-                Tween.stopAllByTarget(smImg.node);
-                smImg.node.setPosition(LX, 250, 0);
-                tween(smImg.node).to(0.08, { position: new Vec3(LX - 12, 250, 0) }).to(0.08, { position: new Vec3(LX + 8, 250, 0) }).to(0.08, { position: new Vec3(LX, 250, 0) }).start();
-            }
-            if (spFill.isValid) {
-                const pct = target * (flipStep / flipCount);
-                spFill.clear();
-                if (pct > 0) drawRound(spFill, 420 * pct, 22, 11, hex(flipStep >= flipCount && success ? '#6fe05a' : '#ffb03a'), null, 0, 0, 0.5);
-            }
-            if (flipStep >= flipCount) {
-                clearInterval(flipTimer);
-                setTimeout(() => {
-                    if (!smImg.isValid) return;
-                    if (success) tween(smImg.node).to(0.5, { angle: 80 }, { easing: 'quadIn' }).start();
-                    else tween(smImg.node).repeat(3, tween(smImg.node).to(0.15, { position: new Vec3(LX, 272, 0) }).to(0.15, { position: new Vec3(LX, 250, 0) })).start();
-                }, 460);
-            }
-        }, 480);
         await new Promise<void>(resolve => { (o as any)._resolve = resolve; });
-        clearInterval(flipTimer);
     }
     private settleClose() {
         const o = this.ovSettle;
@@ -2187,6 +2485,7 @@ export class DungeonGame extends Component {
         if (this.ui.countdownResolve) this.finishCountdown(false, true);
         this.ui.selected = -1;
         this.ui.declare = null;
+        this.votePick = null;
         if (this.declareRow) this.hideDeclare();
     }
 
@@ -2226,18 +2525,18 @@ export class DungeonGame extends Component {
             return;
         }
         if (view.ask === 'attitude') {
-            this.setStatus('你覺得這次結案會成功嗎？選一面表態卡');
-            const pick = (v: 'support' | 'scoff') => {
+            this.setStatus('輪到你表態：在下方選力挺或訕笑');
+            this.votePick = (v: 'support' | 'scoff') => {
                 if (!live()) return;
                 this.sfx('click');
-                this.setActions([{ text: '已表態，等待其他人…', disabled: true }]);
+                this.votePick = null;
+                this.myVote = v;
+                this.setStatus('已表態，等待其他人…');
                 this.bubble(0, '表態好了', 1200);
                 net!.act({ k: 'attitude', v });
+                this.renderVotePanel();
             };
-            this.setActions([
-                { text: '力挺（成功 +2）', style: STYLE.green, icon: 'img/cards/attitude-support', cb: () => pick('support') },
-                { text: '訕笑（失敗 +2）', style: STYLE.danger, icon: 'img/cards/attitude-scoff', cb: () => pick('scoff') },
-            ]);
+            this.renderVotePanel();
             return;
         }
         if (view.ask === 'next') {
@@ -2306,6 +2605,7 @@ export class DungeonGame extends Component {
                 const m = ev.monster;
                 G.monster = m; G.roundIdx = ev.round; G.board = []; G.closer = -1; G.turn = ev.first; G.phase = 'turn';
                 G.players.forEach(p => { p.attitude = null; p.attitudeShown = false; });
+                this.myVote = null;
                 this.renderAll(); this.setActions([]); this.hideDeclare();
                 this.monsterEnter();
                 this.sfx('flip');
@@ -2409,6 +2709,7 @@ export class DungeonGame extends Component {
             case 'close': {
                 const closer = P(ev.seat);
                 G.phase = 'attitude'; G.closer = ev.seat; G.turn = ev.seat;
+                this.myVote = null;
                 this.setMusic('tension');
                 this.setExpression(closer.id, 'proud', 2800);
                 this.bubble(closer.id, '結案！戰力夠了！');
@@ -2457,10 +2758,11 @@ export class DungeonGame extends Component {
                 }
                 this.log('結算：總戰力 ' + ev.total + '／需求 ' + m.hp + (result.condOk ? '' : '（特殊條件未達成）') + ' → ' + (ev.success ? '結案成功' : '結案失敗') + '。' + ev.changes.join('；'), ev.success ? 'lg-good' : 'lg-bad');
                 const net = this.net;
+                const people: SettlePerson[] = G.players.map(p => ({ name: p.id === 0 ? '你' : p.name, closer: p.id === closer.id, attitude: p.id === closer.id ? null : p.attitude }));
                 const sheet = this.showSettlePaper(m, closer.name, ev.board, by => P(by).name, result, ev.success, ev.total, ev.penalty, ev.changes, ev.last, () => {
                     net?.act({ k: 'next' });
                     this.setStatus('等待其他同事看完結算…');
-                });
+                }, people);
                 // Everyone moved on (or time ran out): close the sheet here too.
                 await Promise.race([sheet, this.waitForStep()]);
                 this.settleClose();
